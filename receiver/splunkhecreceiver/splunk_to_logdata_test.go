@@ -5,8 +5,11 @@ package splunkhecreceiver
 
 import (
 	"bytes"
+	"errors"
 	"io"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -509,6 +512,29 @@ func Test_SplunkHecRawToLogData_SetsObservedTimestamp(t *testing.T) {
 		assert.GreaterOrEqual(t, lr.ObservedTimestamp(), before)
 		assert.LessOrEqual(t, lr.ObservedTimestamp(), after)
 	}
+}
+
+func Test_SplunkHecRawToLogData_LongLine(t *testing.T) {
+	longLine := strings.Repeat("a", 70_000)
+	body := "before\n" + longLine + "\n" + "after\n"
+
+	result, slLen, err := splunkHecRawToLogData(strings.NewReader(body), map[string][]string{}, func(pcommon.Resource) {}, &Config{}, 0)
+	require.NoError(t, err)
+	require.Equal(t, 3, slLen)
+
+	records := result.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords()
+	assert.Equal(t, "before", records.At(0).Body().Str())
+	assert.Equal(t, longLine, records.At(1).Body().Str())
+	assert.Equal(t, "after", records.At(2).Body().Str())
+}
+
+func Test_SplunkHecRawToLogData_ReaderError(t *testing.T) {
+	readErr := errors.New("read failed")
+	reader := io.MultiReader(strings.NewReader("one\n"), iotest.ErrReader(readErr))
+
+	_, slLen, err := splunkHecRawToLogData(reader, map[string][]string{}, func(pcommon.Resource) {}, &Config{}, 0)
+	require.ErrorIs(t, err, readErr)
+	assert.Equal(t, 1, slLen)
 }
 
 // clearObservedTimestamps zeroes the non-deterministic ObservedTimestamp so deep-equality against fixed expected logs holds.

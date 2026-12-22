@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -96,13 +97,25 @@ func splunkHecRawToLogData(bodyReader io.Reader, query url.Values, resourceCusto
 		logRecord.SetTimestamp(timestamp)
 		logRecord.SetObservedTimestamp(observedTimestamp)
 	} else {
-		sc := bufio.NewScanner(bodyReader)
-		for sc.Scan() {
-			logRecord := sl.LogRecords().AppendEmpty()
-			logLine := sc.Text()
-			logRecord.Body().SetStr(logLine)
-			logRecord.SetTimestamp(timestamp)
-			logRecord.SetObservedTimestamp(observedTimestamp)
+		// Read line by line without the scanner's 64 KiB limit, and return a
+		// read error so the caller does not acknowledge a broken request.
+		reader := bufio.NewReader(bodyReader)
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil && !errors.Is(err, io.EOF) {
+				return ld, sl.LogRecords().Len(), err
+			}
+			if line != "" {
+				line = strings.TrimSuffix(line, "\n")
+				line = strings.TrimSuffix(line, "\r")
+				logRecord := sl.LogRecords().AppendEmpty()
+				logRecord.Body().SetStr(line)
+				logRecord.SetTimestamp(timestamp)
+				logRecord.SetObservedTimestamp(observedTimestamp)
+			}
+			if err != nil {
+				break
+			}
 		}
 	}
 
