@@ -170,6 +170,41 @@ func TestConfigValidate_SendingQueue(t *testing.T) {
 	require.NoError(t, defaultCfg.Validate())
 }
 
+// Regression test for GitHub issue #16102: configuring only sending_queue.batch
+// must inherit the standard queue defaults instead of failing validation with
+// zero num_consumers and queue_size values.
+func TestConfigValidate_SendingQueueBatchDefaults(t *testing.T) {
+	defer testutil.SetFeatureGateForTest(t, metadata.ExporterPrometheusDisableSendingQueueFeatureGate, false)()
+
+	cfg := createDefaultConfig().(*Config)
+	require.False(t, cfg.QueueBatchConfig.HasValue(), "sending_queue must remain disabled by default")
+
+	cm := confmap.NewFromStringMap(map[string]any{
+		"sending_queue": map[string]any{
+			"sizer": "items",
+			"batch": map[string]any{
+				"flush_timeout": "5s",
+				"min_size":      512,
+			},
+		},
+	})
+	require.NoError(t, cm.Unmarshal(cfg))
+
+	require.True(t, cfg.QueueBatchConfig.HasValue())
+	queueCfg := cfg.QueueBatchConfig.Get()
+	require.NotNil(t, queueCfg)
+
+	defaults := exporterhelper.NewDefaultQueueConfig()
+	assert.Equal(t, defaults.NumConsumers, queueCfg.NumConsumers)
+	assert.Equal(t, defaults.QueueSize, queueCfg.QueueSize)
+	require.True(t, queueCfg.Batch.HasValue())
+	assert.Equal(t, 5*time.Second, queueCfg.Batch.Get().FlushTimeout)
+	assert.Equal(t, int64(512), queueCfg.Batch.Get().MinSize)
+
+	require.NoError(t, confmap.Validate(cfg))
+	require.NoError(t, cfg.Validate())
+}
+
 func TestUnmarshal_AddMetricSuffixesRejected(t *testing.T) {
 	t.Parallel()
 
